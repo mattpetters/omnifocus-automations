@@ -1,0 +1,404 @@
+/*{
+    "type": "action",
+    "targets": ["omnifocus"],
+    "author": "OmniFocus Automation",
+    "identifier": "com.omnifocus.ai-task-clarifier-v2",
+    "version": "2.0.0",
+    "description": "Interactive AI task enhancement - asks clarifying questions, then improves task with your answers",
+    "label": "AI Task Clarifier v2",
+    "shortLabel": "AI Clarify v2",
+    "paletteLabel": "Clarify Task with AI (Interactive)",
+    "image": "wand.and.stars"
+}*/
+(() => {
+    const credentials = new Credentials();
+    
+    const action = new PlugIn.Action(async function(selection, sender) {
+        try {
+            console.log("=== AI Task Clarifier v2 Debug Log ===");
+            console.log("Starting plugin execution...");
+            
+            // Get OpenAI API key
+            let apiKey = null;
+            const storedCreds = credentials.read("openai");
+            
+            if (!storedCreds || !storedCreds.password) {
+                const form = new Form();
+                const apiKeyField = new Form.Field.Password("apiKey", "OpenAI API Key", null);
+                form.addField(apiKeyField);
+                
+                const formPrompt = await form.show("Enter your OpenAI API key", "Continue");
+                apiKey = formPrompt.values.apiKey;
+                
+                if (!apiKey) {
+                    throw new Error("API key is required");
+                }
+                
+                credentials.write("openai", "api-key", apiKey);
+            } else {
+                const alert = new Alert("OpenAI Credentials Found", "Stored API key found. What would you like to do?");
+                alert.addOption("Use Stored Key");
+                alert.addOption("Clear & Re-enter Key");
+                alert.addOption("Cancel");
+                
+                const choice = await alert.show();
+                
+                if (choice === 0) {
+                    apiKey = storedCreds.password;
+                } else if (choice === 1) {
+                    credentials.remove("openai");
+                    const form = new Form();
+                    const apiKeyField = new Form.Field.Password("apiKey", "OpenAI API Key", null);
+                    form.addField(apiKeyField);
+                    
+                    const formPrompt = await form.show("Enter your OpenAI API key", "Continue");
+                    apiKey = formPrompt.values.apiKey;
+                    
+                    if (!apiKey) {
+                        throw new Error("API key is required");
+                    }
+                    
+                    credentials.write("openai", "api-key", apiKey);
+                } else {
+                    return;
+                }
+            }
+            
+            // Get selected task
+            if (selection.tasks.length === 0) {
+                new Alert("No Task Selected", "Please select a single task to clarify.").show();
+                return;
+            }
+            
+            if (selection.tasks.length > 1) {
+                new Alert("Multiple Tasks Selected", "Please select only one task at a time for interactive clarification.").show();
+                return;
+            }
+            
+            const task = selection.tasks[0];
+            console.log("Selected task:", task.name);
+            console.log("Task note:", task.note || "(empty)");
+            
+            // Prepare task data for AI
+            const taskData = {
+                name: task.name,
+                note: task.note || "",
+                dueDate: task.dueDate ? task.dueDate.toISOString() : null,
+                deferDate: task.deferDate ? task.deferDate.toISOString() : null,
+                project: task.containingProject ? task.containingProject.name : "Inbox",
+                tags: task.tags.map(t => t.name).join(", ")
+            };
+            
+            console.log("Task data:", JSON.stringify(taskData, null, 2));
+            
+            // PHASE 1: Generate clarifying questions
+            console.log("\n=== PHASE 1: Generating Questions ===");
+            const progress1 = new Alert("Analyzing Task", "AI is analyzing your task and generating clarifying questions...\n\nThis may take 20-30 seconds.");
+            progress1.show(() => {});
+            
+            const questionsRequest = new URL.FetchRequest();
+            questionsRequest.url = URL.fromString("https://api.openai.com/v1/chat/completions");
+            questionsRequest.method = "POST";
+            questionsRequest.headers = {
+                "Authorization": `Bearer ${apiKey}`,
+                "Content-Type": "application/json"
+            };
+            
+            const questionsPrompt = `You are a productivity expert helping clarify vague or incomplete tasks.
+
+Analyze this task and generate 2-5 clarifying questions (only as many as truly needed) to help make it more actionable.
+
+Focus on:
+1. TIMING: When is this due? Any dependencies or deadlines?
+2. SCOPE: What exactly needs to be done? What's the deliverable?
+3. SUCCESS CRITERIA: How do you know it's done? What does success look like?
+4. REALISM: Is this achievable? Are there hidden complexities?
+
+Ask questions that will help:
+- Set realistic deadlines
+- Define clear scope
+- Identify concrete deliverables
+- Avoid fuzzy thinking
+- Make the task actionable
+
+IMPORTANT: Return a JSON object with a "questions" array of strings.
+Example: {"questions": ["When does this need to be completed?", "What is the specific deliverable?"]}
+
+Keep questions concise and focused. Only ask what's truly needed to clarify the task.`;
+            
+            const questionsBody = {
+                model: "gpt-5-2025-08-07",
+                messages: [
+                    { role: "system", content: questionsPrompt },
+                    { role: "user", content: `Task to clarify:\n${JSON.stringify(taskData, null, 2)}` }
+                ],
+                response_format: { type: "json_object" }
+            };
+            
+            questionsRequest.bodyString = JSON.stringify(questionsBody);
+            
+            console.log("Sending questions request to OpenAI...");
+            let questionsResponse;
+            try {
+                questionsResponse = await questionsRequest.fetch();
+            } catch (fetchError) {
+                throw new Error(`Network request failed: ${fetchError.message || 'Request timed out'}`);
+            }
+            
+            console.log("Questions response status:", questionsResponse.statusCode);
+            
+            if (questionsResponse.statusCode !== 200) {
+                throw new Error(`API Error: ${questionsResponse.statusCode} - ${questionsResponse.bodyString}`);
+            }
+            
+            const questionsData = JSON.parse(questionsResponse.bodyString);
+            const questionsAI = JSON.parse(questionsData.choices[0].message.content);
+            const questions = questionsAI.questions || [];
+            
+            console.log("Generated questions:", JSON.stringify(questions, null, 2));
+            
+            if (questions.length === 0) {
+                new Alert("No Questions Needed", "AI determined this task is already clear and actionable!").show();
+                return;
+            }
+            
+            // PHASE 2: Show questions form and get answers
+            console.log("\n=== PHASE 2: Getting User Answers ===");
+            const answersForm = new Form();
+            
+            questions.forEach((question, index) => {
+                const field = new Form.Field.String(
+                    `q${index}`,
+                    `${index + 1}. ${question}`,
+                    null
+                );
+                answersForm.addField(field);
+            });
+            
+            const answersPrompt = await answersForm.show(
+                "AI Task Clarifier - Questions\n\nPlease answer these questions to help improve your task:",
+                "Continue"
+            );
+            
+            // Build Q&A pairs
+            const qaData = questions.map((question, index) => ({
+                question: question,
+                answer: answersPrompt.values[`q${index}`] || "(not answered)"
+            }));
+            
+            console.log("User answers:", JSON.stringify(qaData, null, 2));
+            
+            // PHASE 3: Generate enhanced task
+            console.log("\n=== PHASE 3: Enhancing Task ===");
+            const progress2 = new Alert("Enhancing Task", "AI is using your answers to improve the task...\n\nThis may take 30-60 seconds.");
+            progress2.show(() => {});
+            
+            const enhanceRequest = new URL.FetchRequest();
+            enhanceRequest.url = URL.fromString("https://api.openai.com/v1/chat/completions");
+            enhanceRequest.method = "POST";
+            enhanceRequest.headers = {
+                "Authorization": `Bearer ${apiKey}`,
+                "Content-Type": "application/json"
+            };
+            
+            const enhancePrompt = `You are a productivity expert helping enhance tasks based on clarifying answers.
+
+Based on the user's answers, improve this task to make it more actionable and realistic.
+
+Guidelines:
+- Update task name if needed (make it specific and actionable)
+- Add context and details to notes
+- Create subtasks ONLY if the task is complex enough to warrant them (simple tasks don't need subtasks)
+- Set realistic due date if discussed
+- Set defer/start date if appropriate
+- Be realistic about time and complexity
+- Avoid fuzzy thinking - be specific and concrete
+
+IMPORTANT: Return a JSON object with this structure:
+{
+  "shouldUpdateName": true/false,
+  "newName": "Updated task name" (only if shouldUpdateName is true),
+  "notesToAdd": "Additional context to add to notes",
+  "shouldCreateSubtasks": true/false,
+  "subtasks": ["subtask 1", "subtask 2"] (only if shouldCreateSubtasks is true, max 10),
+  "dueDate": "YYYY-MM-DD" or null,
+  "deferDate": "YYYY-MM-DD" or null,
+  "reasoning": "Brief explanation of changes"
+}
+
+Keep subtasks brief and actionable (no full sentences, no periods).`;
+            
+            const enhanceBody = {
+                model: "gpt-5-2025-08-07",
+                messages: [
+                    { role: "system", content: enhancePrompt },
+                    { role: "user", content: `Original task:\n${JSON.stringify(taskData, null, 2)}\n\nQ&A:\n${JSON.stringify(qaData, null, 2)}` }
+                ],
+                response_format: { type: "json_object" }
+            };
+            
+            enhanceRequest.bodyString = JSON.stringify(enhanceBody);
+            
+            console.log("Sending enhancement request to OpenAI...");
+            let enhanceResponse;
+            try {
+                enhanceResponse = await enhanceRequest.fetch();
+            } catch (fetchError) {
+                throw new Error(`Network request failed: ${fetchError.message || 'Request timed out'}`);
+            }
+            
+            console.log("Enhancement response status:", enhanceResponse.statusCode);
+            
+            if (enhanceResponse.statusCode !== 200) {
+                throw new Error(`API Error: ${enhanceResponse.statusCode} - ${enhanceResponse.bodyString}`);
+            }
+            
+            const enhanceData = JSON.parse(enhanceResponse.bodyString);
+            const enhancement = JSON.parse(enhanceData.choices[0].message.content);
+            
+            console.log("Enhancement data:", JSON.stringify(enhancement, null, 2));
+            
+            // PHASE 4: Show preview and get approval
+            console.log("\n=== PHASE 4: Preview Changes ===");
+            let previewText = "AI suggests the following changes:\n\n";
+            
+            if (enhancement.shouldUpdateName) {
+                previewText += `📝 NEW NAME:\n${enhancement.newName}\n\n`;
+            }
+            
+            if (enhancement.dueDate) {
+                previewText += `📅 DUE DATE: ${enhancement.dueDate}\n\n`;
+            }
+            
+            if (enhancement.deferDate) {
+                previewText += `⏰ START DATE: ${enhancement.deferDate}\n\n`;
+            }
+            
+            if (enhancement.shouldCreateSubtasks && enhancement.subtasks && enhancement.subtasks.length > 0) {
+                previewText += `✅ SUBTASKS (${enhancement.subtasks.length}):\n`;
+                enhancement.subtasks.forEach((st, i) => previewText += `${i + 1}. ${st}\n`);
+                previewText += `\n`;
+            }
+            
+            if (enhancement.notesToAdd) {
+                previewText += `📄 NOTES TO ADD:\n${enhancement.notesToAdd.substring(0, 200)}${enhancement.notesToAdd.length > 200 ? '...' : ''}\n\n`;
+            }
+            
+            previewText += `💡 REASONING:\n${enhancement.reasoning}`;
+            
+            const approvalAlert = new Alert("Preview Changes", previewText);
+            approvalAlert.addOption("Apply Changes");
+            approvalAlert.addOption("Cancel");
+            
+            const approvalChoice = await approvalAlert.show();
+            
+            if (approvalChoice === 1) {
+                console.log("User cancelled changes");
+                new Alert("Cancelled", "No changes were made to the task.").show();
+                return;
+            }
+            
+            // PHASE 5: Apply changes
+            console.log("\n=== PHASE 5: Applying Changes ===");
+            
+            // Preserve original task name in notes
+            let updatedNotes = `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
+            updatedNotes += `🤖 AI-ENHANCED TASK\n`;
+            updatedNotes += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
+            updatedNotes += `📅 Enhanced: ${new Date().toLocaleDateString()}\n`;
+            updatedNotes += `📝 Original Name: ${task.name}\n\n`;
+            
+            // Add Q&A to notes
+            updatedNotes += `❓ CLARIFYING Q&A:\n`;
+            qaData.forEach((qa, i) => {
+                updatedNotes += `\nQ${i + 1}: ${qa.question}\n`;
+                updatedNotes += `A${i + 1}: ${qa.answer}\n`;
+            });
+            updatedNotes += `\n`;
+            
+            // Add new context
+            if (enhancement.notesToAdd) {
+                updatedNotes += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
+                updatedNotes += `📋 ENHANCED CONTEXT\n`;
+                updatedNotes += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n`;
+                updatedNotes += enhancement.notesToAdd + `\n\n`;
+            }
+            
+            // Preserve original notes
+            if (task.note) {
+                updatedNotes += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n`;
+                updatedNotes += `📄 ORIGINAL NOTES\n`;
+                updatedNotes += `━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n`;
+                updatedNotes += task.note;
+            }
+            
+            task.note = updatedNotes;
+            console.log("Updated notes");
+            
+            // Update task name if needed
+            if (enhancement.shouldUpdateName && enhancement.newName) {
+                task.name = enhancement.newName;
+                console.log("Updated task name");
+            }
+            
+            // Set dates
+            if (enhancement.dueDate) {
+                task.dueDate = new Date(enhancement.dueDate);
+                console.log("Set due date:", enhancement.dueDate);
+            }
+            
+            if (enhancement.deferDate) {
+                task.deferDate = new Date(enhancement.deferDate);
+                console.log("Set defer date:", enhancement.deferDate);
+            }
+            
+            // Create subtasks if needed
+            let subtasksCreated = 0;
+            if (enhancement.shouldCreateSubtasks && enhancement.subtasks && enhancement.subtasks.length > 0) {
+                const enhancedTag = tags.byName("AI: Suggested") || new Tag("AI: Suggested", tags.ending);
+                
+                enhancement.subtasks.forEach(subtaskName => {
+                    const subtask = new Task(subtaskName, task.ending);
+                    subtask.addTag(enhancedTag);
+                    subtasksCreated++;
+                });
+                console.log(`Created ${subtasksCreated} subtasks`);
+            }
+            
+            // Add "AI: Enhanced" tag
+            let enhancedTag = tags.byName("AI: Enhanced");
+            if (!enhancedTag) {
+                enhancedTag = new Tag("AI: Enhanced", tags.ending);
+            }
+            task.addTag(enhancedTag);
+            console.log("Added 'AI: Enhanced' tag");
+            
+            // Show summary
+            let summary = `Task Enhanced Successfully!\n\n`;
+            if (enhancement.shouldUpdateName) summary += `✅ Updated task name\n`;
+            if (enhancement.dueDate) summary += `✅ Set due date\n`;
+            if (enhancement.deferDate) summary += `✅ Set start date\n`;
+            if (subtasksCreated > 0) summary += `✅ Created ${subtasksCreated} subtasks\n`;
+            summary += `✅ Added context to notes\n`;
+            summary += `✅ Tagged with "AI: Enhanced"\n`;
+            
+            console.log("=== Enhancement Complete ===");
+            console.log(summary);
+            
+            new Alert("AI Task Clarifier v2", summary).show();
+            
+        } catch (error) {
+            console.error("=== ERROR ===");
+            console.error("Error message:", error.message);
+            console.error("Error stack:", error.stack);
+            new Alert("Error", error.message).show();
+        }
+    });
+    
+    action.validate = function(selection, sender) {
+        return selection.tasks.length === 1;
+    };
+    
+    return action;
+})();
+

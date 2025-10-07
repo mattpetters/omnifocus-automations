@@ -10,18 +10,21 @@ Two powerful OmniFocus plugins that integrate AI and JIRA to supercharge your ta
 
 ## 📦 What's Included
 
-### 1. AI Task Clarifier (`AI-Task-Clarifier.omnifocusjs`)
+### 1. AI Task Clarifier v1 (`AI-Task-Clarifier.omnifocusjs`)
 Analyzes your tasks using OpenAI GPT-5 to identify and fix problems.
 
-### 2. AI Task Breakdown (`AI-Task-Breakdown.omnifocusjs`)
+### 2. AI Task Clarifier v2 (`AI-Task-Clarifier-v2.omnifocusjs`) ⭐ NEW
+Interactive task enhancement - asks clarifying questions, then improves task with your answers.
+
+### 3. AI Task Breakdown (`AI-Task-Breakdown.omnifocusjs`)
 Breaks down complex tasks into actionable subtasks using OpenAI GPT-5.
 
-### 3. JIRA Import (`JIRA-Import.omnifocusjs`)
+### 4. JIRA Import (`JIRA-Import.omnifocusjs`)
 Imports all open JIRA issues as OmniFocus tasks with full field mapping.
 
 ---
 
-### AI Task Clarifier
+### AI Task Clarifier v1
 
 **Features:**
 - ✅ Identifies vague or non-actionable tasks
@@ -38,6 +41,40 @@ Imports all open JIRA issues as OmniFocus tasks with full field mapping.
 ```
 Task: "Review PR" [Tagged: AI: Needs Improvement]
 Note includes formatted suggestion with issue type, severity, and actionable advice
+```
+
+### AI Task Clarifier v2 ⭐ NEW
+
+**Interactive Enhancement:**
+- ✅ Asks 2-5 clarifying questions about your task
+- ✅ Uses your answers to improve the task
+- ✅ Updates name, dates, notes intelligently
+- ✅ Creates subtasks only if needed
+- ✅ Preview changes before applying
+- ✅ Preserves original task info
+- ✅ Tags with "AI: Enhanced"
+- ✅ Focuses on timing, scope, success criteria
+
+**Example Flow:**
+```
+Original: "Launch website"
+
+AI asks:
+1. What is the target launch date?
+2. What are the key features?
+3. Who needs to approve?
+
+You answer:
+1. March 31
+2. Homepage, login, payment
+3. VP Engineering
+
+AI enhances:
+Name: Launch website by March 31 with core features
+Due: 2025-03-31
+Subtasks: 5 actionable steps created
+Notes: Full context with Q&A preserved
+Tag: AI: Enhanced
 ```
 
 ### AI Task Breakdown
